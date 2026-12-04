@@ -171,18 +171,29 @@ def logout(request: Request):
     response.delete_cookie(COOKIE)
     return response
 
-def public_match(m):
+def public_match(m, criteria=None):
     keys=('id','date','club','opponent','goals_for','goals_against','tournament','total_points','result','is_home','opponent_level','base_points','multiplier','source','big_chances_missed')
     out={k:m.get(k) for k in keys}
-    stats=m.get('stats') or {}; stats=stats if isinstance(stats,dict) else {}
-    allowed=('shots','target','fouls','yellow','red','corners','missed_penalties','ht','possession','xg')
-    out['stats']={k:v for k,v in stats.items() if k in (*allowed,*(f'opponent_{x}' for x in allowed),'xg_for','xg_against','ht_goals_for','ht_goals_against') and isinstance(v,(int,float)) and not isinstance(v,bool)}
+    # Keep every numeric statistic stored for the match. The public UI selects
+    # the fields it understands, while retaining aliases prevents data loss.
+    stats=m.get('stats') or {}
+    if not isinstance(stats,dict): stats={}
+    out['stats']={k:v for k,v in stats.items() if isinstance(v,(int,float)) and not isinstance(v,bool)}
     try: details=json.loads(m.get('point_details') or 'null')
     except (ValueError,TypeError): details=None
-    out['point_details']=details
-    names={x['key']:x['name'] for x in DEFAULT_CRITERIA}
+    names={x['key']:x for x in (criteria or DEFAULT_CRITERIA)}
     from types import SimpleNamespace
-    out['factors']=[{'name':names.get(k,'Дополнительный критерий'),'count':n} for k,n in factor_counts(SimpleNamespace(**m)).items()]
+    counts=factor_counts(SimpleNamespace(**m))
+    # Older records may predate point_details snapshots. Rebuild their visible
+    # breakdown from the match events and the currently configured criteria.
+    if not isinstance(details,list):
+        details=[{'name':names[k]['name'],'count':n,'points':round(float(names[k]['points'])*n,4)}
+                 for k,n in counts.items() if k in names and names[k].get('enabled',True)]
+    out['point_details']=details
+    out['factors']=[{'name':names.get(k,{}).get('name','Дополнительный критерий'),
+                     'count':n,
+                     'points':round(float(names[k]['points'])*n,4) if k in names and names[k].get('enabled',True) else None}
+                    for k,n in counts.items()]
     return out
 
 @app.get('/api/public')
@@ -190,7 +201,7 @@ def public_data():
     data=bootstrap()
     fields=lambda row, keys: {k:row.get(k) for k in keys}
     return {'clubs':[fields(c,('id','name','initial_score','added','score')) for c in data['clubs']],
-            'matches':[public_match(m) for m in data['matches'] if not m.get('public_hidden')],
+            'matches':[public_match(m, data['criteria']) for m in data['matches'] if not m.get('public_hidden')],
             'adjustments':[fields(a,('id','club','amount','reason','created_at','is_void','voided_at')) for a in data['adjustments'] if not a.get('public_hidden')]}
 
 
